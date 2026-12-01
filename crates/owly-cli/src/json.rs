@@ -22,7 +22,14 @@ pub enum Event {
     Request {
         id: u64,
         sender: String,
+        /// The sender's model name, such as "iPhone"; left out when empty.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        model: String,
         items: Vec<String>,
+        /// Each offered file's name, type and size, in `items` order; empty
+        /// for links.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        files: Vec<FileItem>,
         timeout: u64,
     },
     Withdrawn {
@@ -40,6 +47,18 @@ pub enum Event {
         id: u64,
         reason: String,
     },
+}
+
+/// One offered file, as the sender describes it.
+#[derive(Debug, Serialize)]
+pub struct FileItem {
+    pub name: String,
+    /// A UTI such as `public.jpeg`.
+    #[serde(rename = "type")]
+    pub file_type: String,
+    /// Bytes, when the sender gives it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// Complete and flush each line so a pipe reader can respond immediately.
@@ -63,10 +82,23 @@ struct Decision {
 
 /// Diagnostics stay on stderr. Returning drops unanswered requests (a decline).
 /// Keeping input/output injectable lets tests exercise the actual pipe loop.
+#[cfg(test)]
 pub async fn receive(
+    events: mpsc::Receiver<ReceiverEvent>,
+    input: impl AsyncBufRead + Unpin,
+    output: impl Write,
+) -> io::Result<()> {
+    let timeout = owly_airdrop::proto::receiver::ASK_TIMEOUT.as_secs();
+    receive_with_timeout(events, input, output, timeout).await
+}
+
+/// As [`receive`], reporting `timeout` (the receiver's configured approval
+/// window, in seconds) in each request event.
+pub async fn receive_with_timeout(
     mut events: mpsc::Receiver<ReceiverEvent>,
     input: impl AsyncBufRead + Unpin,
     mut output: impl Write,
+    timeout: u64,
 ) -> io::Result<()> {
     let mut pending: HashMap<u64, Request> = HashMap::new();
     let mut lines = input.lines();
@@ -89,15 +121,27 @@ pub async fn receive(
                 let event = match event {
                     ReceiverEvent::Discovered { .. } => continue,
                     ReceiverEvent::Request(request) => {
-                        let items = match &request.ask.offer {
-                            Offer::Files(files) => files.iter().map(|file| file.name.clone()).collect(),
-                            Offer::Urls(urls) => urls.clone(),
+                        let (items, files) = match &request.ask.offer {
+                            Offer::Files(files) => (
+                                files.iter().map(|file| file.name.clone()).collect(),
+                                files
+                                    .iter()
+                                    .map(|file| FileItem {
+                                        name: file.name.clone(),
+                                        file_type: file.file_type.clone(),
+                                        size: file.size,
+                                    })
+                                    .collect(),
+                            ),
+                            Offer::Urls(urls) => (urls.clone(), Vec::new()),
                         };
                         let event = Event::Request {
                             id: request.id,
                             sender: request.ask.sender_computer_name.clone(),
+                            model: request.ask.sender_model_name.clone(),
                             items,
-                            timeout: owly_airdrop::proto::receiver::ASK_TIMEOUT.as_secs(),
+                            files,
+                            timeout,
                         };
                         pending.insert(request.id, request);
                         event
@@ -335,7 +379,7 @@ mod tests {
         let event = output.recv().await.unwrap();
         assert_eq!(
             event,
-            json!({"event":"request","id":id,"sender":"sender","items":["https://example.org"],"timeout":15})
+            json!({"event":"request","id":id,"sender":"sender","model":"Linux","items":["https://example.org"],"timeout":15})
         );
         match action {
             "accept" | "decline" => {

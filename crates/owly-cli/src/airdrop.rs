@@ -75,6 +75,11 @@ pub struct ReceiveArgs {
     /// to compare what Apple senders do with each (MDNS-5).
     #[arg(long, default_value = "0x089", value_parser = parse_flags)]
     flags: u32,
+    /// How long a request waits for an answer before it's declined, in
+    /// seconds. Senders give up after about 45 s (ASK-2a), so at most 40.
+    #[arg(long, value_name = "SECONDS", default_value_t = 15,
+          value_parser = clap::value_parser!(u64).range(1..=40))]
+    ask_timeout: u64,
 }
 
 #[derive(clap::Args)]
@@ -664,6 +669,7 @@ async fn run_receiver(
         accept,
         no_mdns,
         flags,
+        ask_timeout,
         ..
     } = args;
     let state = std::env::var_os("XDG_STATE_HOME")
@@ -674,6 +680,7 @@ async fn run_receiver(
     let identity = Identity::load_or_generate(&state)?;
     let mut config = Config::new(name.clone());
     config.model_name = "Linux".into();
+    config.ask_timeout = Duration::from_secs(ask_timeout);
     let addr = SocketAddrV6::new(iface.addr, port, 0, iface.index);
     let (receiver, mut events) = Receiver::bind(addr, &identity, Options::new(config, dir)).await?;
     tokio::spawn(receiver.run());
@@ -704,7 +711,7 @@ async fn run_receiver(
     if args.json {
         let input = tokio::io::BufReader::new(tokio::io::stdin());
         tokio::select! {
-            result = json::receive(events, input, io::stdout()) => result?,
+            result = json::receive_with_timeout(events, input, io::stdout(), ask_timeout) => result?,
             _ = tokio::signal::ctrl_c() => {},
         }
         return Ok(ExitCode::SUCCESS);
@@ -748,8 +755,9 @@ async fn run_receiver(
                     continue;
                 }
                 eprint!("accept? [y/N] ");
-                // ASK-2: the receiver declines by itself after 15 s.
-                let answer = tokio::time::timeout(Duration::from_secs(15), stdin.next_line()).await;
+                // ASK-2: the receiver declines by itself after --ask-timeout.
+                let answer =
+                    tokio::time::timeout(Duration::from_secs(ask_timeout), stdin.next_line()).await;
                 match answer {
                     Ok(Ok(Some(line))) if line.trim().eq_ignore_ascii_case("y") => request.accept(),
                     Ok(_) => request.decline(),

@@ -71,7 +71,7 @@ registration. It retains the normal radio/interface setup requirements.
 | Event | Fields | Meaning |
 | --- | --- | --- |
 | `ready` | none | Receiver startup completed. |
-| `request` | `id`, `sender`, `items`, `timeout` | Sender asks for approval. `items` lists offered filenames or URLs. `timeout` is the receiver's approval timeout in seconds, currently 15. |
+| `request` | `id`, `sender`, `model`, `items`, `files`, `timeout` | Sender asks for approval. `items` lists offered filenames or URLs. `files` (absent for links) gives each file's `name`, `type` (a UTI such as `public.jpeg`) and, when the sender sends it, `size` in bytes, in `items` order. `model` is the sender's self-reported model name, absent when empty. `timeout` is the receiver's approval timeout in seconds: 15 unless set with `--ask-timeout`. |
 | `withdrawn` | `id` | The sender withdrew or the approval timer expired; remove the prompt. |
 | `received` | `id`, `paths` | Transfer completed and files were committed to the destination. |
 | `urls` | `id`, `urls` | Accepted links; they are displayed, never automatically opened. |
@@ -80,8 +80,15 @@ registration. It retains the normal radio/interface setup requirements.
 Example request:
 
 ```json
-{"event":"request","id":7,"sender":"Example iPhone","items":["photo.jpg"],"timeout":15}
+{"event":"request","id":7,"sender":"Example iPhone","model":"iPhone","items":["photo.jpg"],"files":[{"name":"photo.jpg","type":"public.jpeg","size":1777815}],"timeout":15}
 ```
+
+`sender`, `model` and every name are chosen by the sender and are not verified.
+
+`owly receive --ask-timeout SECONDS` (1 to 40, default 15) sets how long a
+request waits for an answer before the receiver declines it, in both the JSON
+and interactive modes. Senders give up after about 45 s, so a longer window
+gives a desktop user time to notice and answer a notification.
 
 Write exactly one JSON object per stdin line to answer:
 
